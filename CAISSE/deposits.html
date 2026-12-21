@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>المقدّمات – Al Nour Elite</title>
+  <link rel="icon" href="logo.png" type="image/png">
+  <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    :root { --primary: #1E88E5; --secondary: #FFD700; --bg: #f4f7fa; --card-bg: #fff; --font-main: 'Tajawal', sans-serif; --radius: 8px; --spacing: 16px; --shadow: 0 4px 12px rgba(0,0,0,0.05); }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--font-main); background: var(--bg); color: #333; }
+    header { background: var(--primary); color: #fff; padding: var(--spacing); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; position: sticky; top: 0; z-index: 10; box-shadow: var(--shadow); }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { height: 50px; border-radius: 50%; }
+    .brand h1 { font-size: 1.6rem; margin: 0; }
+    header nav { display: flex; gap: 16px; flex-wrap: wrap; }
+    header nav a { color: #fff; font-weight: bold; text-decoration: none; }
+    .container { max-width: 1200px; margin: var(--spacing) auto; padding: 0 var(--spacing); }
+    .card { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--spacing); margin-bottom: var(--spacing); }
+    h2 { margin-top: 0; color: var(--primary); font-size: 1.4rem; border-bottom: 2px solid var(--primary); display: inline-block; padding-bottom: 4px; }
+    label { font-weight: 500; display: block; margin-bottom: 4px; }
+    input, select, button { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: var(--radius); font-size: 0.95rem; font-family: inherit; }
+    button { background: var(--secondary); color: #000; border: none; padding: 10px; font-weight: bold; cursor: pointer; }
+    button:hover { background: #e0b500; }
+    .toolbar { display: flex; gap: var(--spacing); flex-wrap: wrap; align-items: flex-end; }
+    .toolbar > div { flex: 1; min-width: 200px; }
+    .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: var(--spacing); }
+    .summary-item { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: var(--radius); padding: 12px; text-align: center; }
+    .summary-item .label { color: #475569; font-size: .9rem; }
+    .summary-item .value { font-size: 1.4rem; font-weight: 700; color: var(--primary); }
+    .table-responsive { overflow-x: auto; margin-top: var(--spacing); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { border: 1px solid #ddd; padding: 8px; text-align: center; font-size: .95rem; }
+    th { background: var(--primary); color: #fff; }
+    tr:nth-child(even) > td { background: #f9f9f9; }
+    .status-open { color: #15803d; font-weight: bold; }
+    .status-closed { color: #64748b; }
+    .pending { color: #b45309; font-size: .85rem; display: block; }
+    .toggle-btn { width: auto; padding: 4px 10px; font-size: .85rem; }
+    .movements td { background: #f1f5f9 !important; text-align: right; }
+    .movements table th { background: #475569; }
+    .empty { text-align: center; color: #64748b; padding: 20px; font-style: italic; }
+    .code { font-family: monospace; font-size: .85rem; color: #475569; }
+    #mainContent { display: none; }
+    @media (max-width: 768px) { .brand h1 { font-size: 1.3rem; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="logo.png" alt="شعار">
+      <h1>المقدّمات (أرصدة الزبائن)</h1>
+    </div>
+    <nav>
+      <a href="requests.html">الطلبات</a>
+      <a href="index.html">العودة للرئيسية</a>
+    </nav>
+  </header>
+
+  <div id="mainContent" class="container">
+    <div class="card">
+      <h2>الملخص</h2>
+      <div class="summary">
+        <div class="summary-item"><div class="label">إجمالي المقدّمات</div><div class="value" id="sumDeposited">0.00</div></div>
+        <div class="summary-item"><div class="label">المستهلك</div><div class="value" id="sumConsumed">0.00</div></div>
+        <div class="summary-item"><div class="label">المسترجع</div><div class="value" id="sumRefunded">0.00</div></div>
+        <div class="summary-item"><div class="label">الرصيد المتبقي للزبائن</div><div class="value" id="sumRemaining">0.00</div></div>
+      </div>
+      <p style="color:#475569; margin-bottom:0;">الرصيد المتبقي مال موجود في الصندوق لكنه ما زال حقاً للزبائن حتى يُستهلك أو يُسترجع.</p>
+    </div>
+
+    <div class="card">
+      <div class="toolbar">
+        <div><label for="search">بحث (اسم الزبون أو الرمز)</label><input type="search" id="search"></div>
+        <div><label for="onlyOpen">العرض</label>
+          <select id="onlyOpen"><option value="1">المقدّمات المفتوحة فقط</option><option value="0">كل المقدّمات</option></select>
+        </div>
+      </div>
+      <div class="table-responsive">
+        <table>
+          <thead>
+            <tr><th>التاريخ</th><th>الزبون</th><th>الصندوق</th><th>المقدّم</th><th>المستهلك</th><th>المسترجع</th><th>المتبقي</th><th>الحالة</th><th>الحركات</th></tr>
+          </thead>
+          <tbody id="depositsTable"><tr><td colspan="9" class="empty">جاري التحميل...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function() {
+      const apiUrl = 'api.php';
+      let searchTimer = null;
+
+      function escapeHtml(value) {
+        const str = String(value ?? '');
+        const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        return str.replace(/[&<>"']/g, (ch) => map[ch]);
+      }
+      const money = v => Number(v || 0).toFixed(2);
+
+      async function apiCall(action, params = {}) {
+        try {
+          const response = await fetch(apiUrl, {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, ...params })
+          });
+          const result = await response.json();
+          if (result && result.auth_required) { window.location.replace('index.html'); return null; }
+          return result;
+        } catch (e) {
+          console.error('API Call Error:', e);
+          return null;
+        }
+      }
+
+      document.addEventListener('DOMContentLoaded', async () => {
+        const session = await apiCall('check_session');
+        if (!(session && session.success)) { window.location.replace('index.html'); return; }
+        document.getElementById('mainContent').style.display = 'block';
+        document.getElementById('onlyOpen').addEventListener('change', load);
+        document.getElementById('search').addEventListener('input', () => {
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(load, 250);
+        });
+        document.getElementById('depositsTable').addEventListener('click', toggleMovements);
+        load();
+      });
+
+      async function load() {
+        const tbody = document.getElementById('depositsTable');
+        const result = await apiCall('get_deposits', {
+          only_open: document.getElementById('onlyOpen').value === '1' ? 1 : 0,
+          search: document.getElementById('search').value.trim()
+        });
+        if (!result || !result.success) {
+          tbody.innerHTML = `<tr><td colspan="9" class="empty">${escapeHtml((result && result.message) || 'تعذر تحميل المقدّمات.')}</td></tr>`;
+          return;
+        }
+        const t = result.totals;
+        document.getElementById('sumDeposited').textContent = money(t.deposited);
+        document.getElementById('sumConsumed').textContent = money(t.consumed);
+        document.getElementById('sumRefunded').textContent = money(t.refunded);
+        document.getElementById('sumRemaining').textContent = money(t.remaining);
+
+        if (!result.deposits.length) {
+          tbody.innerHTML = '<tr><td colspan="9" class="empty">لا توجد مقدّمات.</td></tr>';
+          return;
+        }
+        tbody.innerHTML = result.deposits.map(d => {
+          const open = Number(d.remaining) > 0.005;
+          const pending = Number(d.pending_refund) > 0
+            ? `<span class="pending">استرجاع بانتظار المدير: ${money(d.pending_refund)}</span>` : '';
+          return `
+            <tr>
+              <td>${escapeHtml(d.date)}</td>
+              <td>${escapeHtml(d.customer)}<br><span class="code">${escapeHtml(d.code)}</span></td>
+              <td>${escapeHtml(d.source)}</td>
+              <td>${money(d.deposited)}</td>
+              <td>${money(d.consumed)}</td>
+              <td>${money(d.refunded)}</td>
+              <td><strong>${money(d.remaining)}</strong>${pending}</td>
+              <td class="${open ? 'status-open' : 'status-closed'}">${open ? 'مفتوح' : 'مغلق'}</td>
+              <td><button type="button" class="toggle-btn" data-code="${escapeHtml(d.code)}">عرض</button></td>
+            </tr>`;
+        }).join('');
+      }
+
+      async function toggleMovements(e) {
+        const btn = e.target.closest('.toggle-btn');
+        if (!btn) return;
+        const row = btn.closest('tr');
+        const next = row.nextElementSibling;
+        if (next && next.classList.contains('movements')) {
+          next.remove();
+          btn.textContent = 'عرض';
+          return;
+        }
+        btn.textContent = 'إخفاء';
+        const detailRow = document.createElement('tr');
+        detailRow.className = 'movements';
+        detailRow.innerHTML = '<td colspan="9">جاري التحميل...</td>';
+        row.after(detailRow);
+
+        const records = await apiCall('filter_records', { project_id: btn.dataset.code });
+        if (!Array.isArray(records)) {
+          detailRow.innerHTML = '<td colspan="9">تعذر تحميل الحركات.</td>';
+          return;
+        }
+        // Oldest first; on the same day the deposit comes first, then by operation number.
+        const rank = r => (r['حالة الدفع'] === 'إيداع مقدم' ? 0 : 1);
+        const seq = r => parseInt(String(r['رقم العملية']).split('-').pop(), 10) || 0;
+        const sorted = records.slice().sort((a, b) =>
+          String(a['التاريخ']).localeCompare(String(b['التاريخ'])) || rank(a) - rank(b) || seq(a) - seq(b));
+        let balance = 0;
+        const rows = sorted.map(r => {
+          const status = r['حالة الدفع'];
+          const amount = Math.abs(parseFloat(r['المبلغ']) || 0);
+          if (status === 'إيداع مقدم') balance += amount; else balance -= amount;
+          return `<tr>
+            <td>${escapeHtml(r['التاريخ'])}</td>
+            <td>${escapeHtml(r['رقم العملية'])}</td>
+            <td>${escapeHtml(status)}</td>
+            <td>${money(amount)}</td>
+            <td>${money(balance)}</td>
+            <td>${escapeHtml(r.editor_full_name || r['المحرر'] || '')}</td>
+            <td>${escapeHtml(r['تفصيل'] || '')}</td>
+          </tr>`;
+        }).join('');
+        detailRow.innerHTML = `<td colspan="9"><table>
+          <thead><tr><th>التاريخ</th><th>رقم العملية</th><th>العملية</th><th>المبلغ</th><th>الرصيد بعدها</th><th>المحرر</th><th>تفاصيل</th></tr></thead>
+          <tbody>${rows}</tbody></table></td>`;
+      }
+    })();
+  </script>
+</body>
+</html>

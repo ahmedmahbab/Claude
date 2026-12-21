@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>الطلبات – Al Nour Elite</title>
+  <link rel="icon" href="logo.png" type="image/png">
+  <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap" rel="stylesheet">
+  <style>
+    :root { --primary: #1E88E5; --secondary: #FFD700; --bg: #f4f7fa; --card-bg: #fff; --font-main: 'Tajawal', sans-serif; --radius: 8px; --spacing: 16px; --shadow: 0 4px 12px rgba(0,0,0,0.05); }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: var(--font-main); background: var(--bg); color: #333; }
+    header { background: var(--primary); color: #fff; padding: var(--spacing); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; position: sticky; top: 0; z-index: 10; box-shadow: var(--shadow); }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand img { height: 50px; border-radius: 50%; }
+    .brand h1 { font-size: 1.6rem; margin: 0; }
+    header nav { display: flex; gap: 16px; flex-wrap: wrap; }
+    header nav a { color: #fff; font-weight: bold; text-decoration: none; }
+    .container { max-width: 1000px; margin: var(--spacing) auto; padding: 0 var(--spacing); }
+    .card { background: var(--card-bg); border-radius: var(--radius); box-shadow: var(--shadow); padding: var(--spacing); margin-bottom: var(--spacing); }
+    h2 { margin-top: 0; color: var(--primary); font-size: 1.4rem; }
+    select, textarea, button { width: 100%; padding: 8px; border: 1px solid #ccc; border-radius: var(--radius); font-size: .95rem; font-family: inherit; }
+    textarea { min-height: 60px; resize: vertical; margin: 8px 0; }
+    button { border: none; font-weight: bold; cursor: pointer; padding: 10px; }
+    button:disabled { opacity: .6; cursor: wait; }
+    .approve { background: #16a34a; color: #fff; }
+    .reject { background: #fee2e2; color: #991b1b; }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .tabs button { width: auto; background: #e5e7eb; color: #111827; }
+    .tabs button.active { background: var(--secondary); }
+    .alert { display: none; padding: 10px; border-radius: 4px; margin-bottom: 16px; font-weight: bold; }
+    .alert-success { background: #d4edda; color: #155724; }
+    .alert-danger { background: #f8d7da; color: #721c24; }
+    .request { border: 1px solid #e2e8f0; border-right: 5px solid #f59e0b; border-radius: var(--radius); padding: 14px; margin-bottom: 14px; background: #fff; }
+    .request.approved { border-right-color: #16a34a; }
+    .request.rejected { border-right-color: #dc2626; }
+    .request-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+    .request-head h3 { margin: 0; font-size: 1.1rem; }
+    .meta { color: #64748b; font-size: .9rem; }
+    .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: .85rem; font-weight: bold; }
+    .pill.pending { background: #fef3c7; color: #92400e; }
+    .pill.approved { background: #dcfce7; color: #166534; }
+    .pill.rejected { background: #fee2e2; color: #991b1b; }
+    table { width: 100%; border-collapse: collapse; margin: 8px 0; }
+    th, td { border: 1px solid #e2e8f0; padding: 6px 8px; text-align: right; font-size: .92rem; }
+    th { background: #f1f5f9; width: 22%; }
+    tr.changed td { background: #fef9c3; font-weight: bold; }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .note { background: #f8fafc; border-radius: 6px; padding: 8px; margin-top: 8px; color: #334155; }
+    .empty { text-align: center; color: #64748b; padding: 24px; font-style: italic; }
+    #mainContent { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="logo.png" alt="شعار">
+      <h1 id="pageTitle">الطلبات</h1>
+    </div>
+    <nav>
+      <a href="deposits.html">المقدّمات</a>
+      <a href="index.html">العودة للرئيسية</a>
+    </nav>
+  </header>
+
+  <div id="mainContent" class="container">
+    <div id="pageAlert" class="alert" role="status" aria-live="polite"></div>
+    <div class="card">
+      <p id="intro" class="meta" style="margin-top:0;"></p>
+      <div class="tabs">
+        <button type="button" data-status="pending" class="active">قيد المراجعة</button>
+        <button type="button" data-status="approved">المقبولة</button>
+        <button type="button" data-status="rejected">المرفوضة</button>
+        <button type="button" data-status="all">الكل</button>
+      </div>
+    </div>
+    <div id="requestsList"><p class="empty">جاري التحميل...</p></div>
+  </div>
+
+  <script>
+    (function() {
+      const apiUrl = 'api.php';
+      let isAdmin = false;
+      let currentStatus = 'pending';
+      const FIELDS = [
+        ['date', 'التاريخ', 'التاريخ'],
+        ['customer', 'إسم الزبون', 'إسم الزبون'],
+        ['amount', 'المبلغ', 'المبلغ'],
+        ['source', 'الصندوق', 'الصندوق'],
+        ['service', 'الخدمة', 'الخدمة'],
+        ['status', 'حالة الدفع', 'الحالة'],
+        ['details', 'تفصيل', 'التفاصيل']
+      ];
+      const STATUS_LABELS = { pending: 'قيد المراجعة', approved: 'مقبول', rejected: 'مرفوض', processing: 'قيد المراجعة' };
+
+      function escapeHtml(value) {
+        const str = String(value ?? '');
+        const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+        return str.replace(/[&<>"']/g, (ch) => map[ch]);
+      }
+      const money = v => Number(v || 0).toFixed(2);
+
+      function showAlert(message, type = 'danger') {
+        const box = document.getElementById('pageAlert');
+        box.textContent = message;
+        box.className = `alert alert-${type}`;
+        box.style.display = 'block';
+        window.scrollTo(0, 0);
+      }
+
+      async function apiCall(action, params = {}) {
+        try {
+          const response = await fetch(apiUrl, {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action, ...params })
+          });
+          const result = await response.json();
+          if (result && result.auth_required) { window.location.replace('index.html'); return null; }
+          return result;
+        } catch (e) {
+          console.error('API Call Error:', e);
+          showAlert('حدث خطأ أثناء الاتصال بالخادم.');
+          return null;
+        }
+      }
+
+      document.addEventListener('DOMContentLoaded', async () => {
+        const session = await apiCall('check_session');
+        if (!(session && session.success)) { window.location.replace('index.html'); return; }
+        isAdmin = session.user.role === 'admin';
+        document.getElementById('pageTitle').textContent = isAdmin ? 'طلبات بانتظار الموافقة' : 'طلباتي';
+        document.getElementById('intro').textContent = isAdmin
+          ? 'طلبات تعديل العمليات وطلبات الاسترجاع التي أرسلها الفريق التجاري. لا يتغير شيء في السجلات إلا بعد موافقتك.'
+          : 'طلبات التعديل والاسترجاع التي أرسلتها، وقرار المدير بشأنها.';
+        document.getElementById('mainContent').style.display = 'block';
+
+        document.querySelector('.tabs').addEventListener('click', e => {
+          const btn = e.target.closest('button[data-status]');
+          if (!btn) return;
+          document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b === btn));
+          currentStatus = btn.dataset.status;
+          load();
+        });
+        document.getElementById('requestsList').addEventListener('click', handleReview);
+        load();
+      });
+
+      async function load() {
+        const list = document.getElementById('requestsList');
+        const result = await apiCall('get_change_requests', { status: currentStatus });
+        if (!result || !result.success) {
+          list.innerHTML = `<p class="empty">${escapeHtml((result && result.message) || 'تعذر تحميل الطلبات.')}</p>`;
+          return;
+        }
+        if (!result.requests.length) {
+          list.innerHTML = '<p class="empty">لا توجد طلبات.</p>';
+          return;
+        }
+        list.innerHTML = result.requests.map(renderRequest).join('');
+      }
+
+      function renderEditTable(req) {
+        const before = req.current || req.original || {};
+        const after = req.payload || {};
+        const rows = FIELDS.map(([key, col, label]) => {
+          const oldVal = key === 'amount' ? money(Math.abs(parseFloat(before[col]) || 0)) : String(before[col] ?? '');
+          const newVal = key === 'amount' ? money(Math.abs(parseFloat(after[key]) || 0)) : String(after[key] ?? '');
+          const changed = oldVal.trim() !== newVal.trim();
+          return `<tr class="${changed ? 'changed' : ''}"><th>${label}</th><td>${escapeHtml(oldVal)}</td><td>${escapeHtml(newVal)}</td></tr>`;
+        }).join('');
+        const beforeLabel = req.current ? 'الحالي' : 'قبل الطلب';
+        return `<table><thead><tr><th></th><th>${beforeLabel}</th><th>المطلوب</th></tr></thead><tbody>${rows}</tbody></table>`;
+      }
+
+      function renderRefund(req) {
+        const b = req.balance || req.original || {};
+        const payload = req.payload || {};
+        return `<table><tbody>
+          <tr><th>الزبون</th><td>${escapeHtml(b.customer || '')}</td></tr>
+          <tr><th>رمز المقدّم</th><td>${escapeHtml(req.deposit_code || '')}</td></tr>
+          <tr><th>المقدّم</th><td>${money(b.deposited)} د.ج (استُهلك ${money(b.consumed)}، واسترجع ${money(b.refunded)})</td></tr>
+          <tr class="changed"><th>مبلغ الاسترجاع المطلوب</th><td>${money(req.amount)} د.ج</td></tr>
+          <tr><th>الصندوق</th><td>${escapeHtml(b.source || '')}</td></tr>
+          <tr><th>السبب</th><td>${escapeHtml(payload.details || '')}</td></tr>
+        </tbody></table>`;
+      }
+
+      function renderPlainRefund(req) {
+        const p = req.payload || {};
+        return `<table><tbody>
+          <tr><th>التاريخ</th><td>${escapeHtml(p.date || '')}</td></tr>
+          <tr><th>الزبون</th><td>${escapeHtml(p.customer || '')}</td></tr>
+          <tr><th>الخدمة</th><td>${escapeHtml(p.service || '')}</td></tr>
+          <tr><th>الصندوق</th><td>${escapeHtml(p.source || '')}</td></tr>
+          <tr class="changed"><th>مبلغ الاسترجاع</th><td>${money(req.amount)} د.ج</td></tr>
+          <tr><th>السبب</th><td>${escapeHtml(p.details || '')}</td></tr>
+        </tbody></table>`;
+      }
+
+      function renderRequest(req) {
+        const status = req.status === 'processing' ? 'pending' : req.status;
+        const titles = { edit: `طلب تعديل العملية ${escapeHtml(req.operation_id)}`, refund: 'طلب استرجاع', deposit_refund: 'طلب استرجاع باقي المقدّم' };
+        const title = titles[req.request_type] || escapeHtml(req.request_type);
+        const body = req.request_type === 'edit' ? renderEditTable(req)
+          : req.request_type === 'refund' ? renderPlainRefund(req) : renderRefund(req);
+        const by = escapeHtml(req.requested_by_name || req.requested_by);
+        const review = req.status !== 'pending' && req.reviewed_by
+          ? `<div class="note">${STATUS_LABELS[req.status] || ''} من ${escapeHtml(req.reviewed_by)} في ${escapeHtml(req.reviewed_at)}${req.review_note ? ' — ' + escapeHtml(req.review_note) : ''}</div>`
+          : '';
+        const actions = isAdmin && req.status === 'pending' ? `
+          <textarea placeholder="ملاحظة (إلزامية عند الرفض)" data-note="${req.id}"></textarea>
+          <div class="actions">
+            <button type="button" class="approve" data-id="${req.id}" data-decision="approve">✔ موافقة وتطبيق</button>
+            <button type="button" class="reject" data-id="${req.id}" data-decision="reject">✖ رفض</button>
+          </div>` : '';
+        return `
+          <div class="request ${status}">
+            <div class="request-head">
+              <h3>${title}</h3>
+              <span class="pill ${status}">${STATUS_LABELS[req.status] || escapeHtml(req.status)}</span>
+            </div>
+            <div class="meta">أرسله ${by} في ${escapeHtml(req.requested_at)}</div>
+            ${body}
+            ${review}
+            ${actions}
+          </div>`;
+      }
+
+      async function handleReview(e) {
+        const btn = e.target.closest('button[data-decision]');
+        if (!btn) return;
+        const id = btn.dataset.id;
+        const decision = btn.dataset.decision;
+        const noteBox = document.querySelector(`textarea[data-note="${id}"]`);
+        const note = noteBox ? noteBox.value.trim() : '';
+        if (decision === 'reject' && !note) {
+          showAlert('اكتب سبب الرفض ليعرفه صاحب الطلب.');
+          if (noteBox) noteBox.focus();
+          return;
+        }
+        if (decision === 'approve' && !confirm('سيتم تطبيق هذا الطلب على السجلات. متابعة؟')) return;
+        btn.closest('.actions').querySelectorAll('button').forEach(b => b.disabled = true);
+        const result = await apiCall('review_change_request', { id, decision, note });
+        if (result && result.success) {
+          showAlert(result.message, 'success');
+        } else if (result) {
+          showAlert(result.message || 'فشل تنفيذ القرار.');
+        }
+        load();
+      }
+    })();
+  </script>
+</body>
+</html>
