@@ -131,7 +131,7 @@
         isAdmin = session.user.role === 'admin';
         document.getElementById('pageTitle').textContent = isAdmin ? 'طلبات بانتظار الموافقة' : 'طلباتي';
         document.getElementById('intro').textContent = isAdmin
-          ? 'طلبات تعديل العمليات وطلبات استرجاع باقي المقدّم التي أرسلها الفريق التجاري. لا يتغير شيء في السجلات إلا بعد موافقتك.'
+          ? 'طلبات تعديل العمليات وطلبات الاسترجاع التي أرسلها الفريق التجاري. لا يتغير شيء في السجلات إلا بعد موافقتك.'
           : 'طلبات التعديل والاسترجاع التي أرسلتها، وقرار المدير بشأنها.';
         document.getElementById('mainContent').style.display = 'block';
 
@@ -186,12 +186,24 @@
         </tbody></table>`;
       }
 
+      function renderPlainRefund(req) {
+        const p = req.payload || {};
+        return `<table><tbody>
+          <tr><th>التاريخ</th><td>${escapeHtml(p.date || '')}</td></tr>
+          <tr><th>الزبون</th><td>${escapeHtml(p.customer || '')}</td></tr>
+          <tr><th>الخدمة</th><td>${escapeHtml(p.service || '')}</td></tr>
+          <tr><th>الصندوق</th><td>${escapeHtml(p.source || '')}</td></tr>
+          <tr class="changed"><th>مبلغ الاسترجاع</th><td>${money(req.amount)} د.ج</td></tr>
+          <tr><th>السبب</th><td>${escapeHtml(p.details || '')}</td></tr>
+        </tbody></table>`;
+      }
+
       function renderRequest(req) {
         const status = req.status === 'processing' ? 'pending' : req.status;
-        const title = req.request_type === 'edit'
-          ? `طلب تعديل العملية ${escapeHtml(req.operation_id)}`
-          : 'طلب استرجاع باقي المقدّم';
-        const body = req.request_type === 'edit' ? renderEditTable(req) : renderRefund(req);
+        const titles = { edit: `طلب تعديل العملية ${escapeHtml(req.operation_id)}`, refund: 'طلب استرجاع', deposit_refund: 'طلب استرجاع باقي المقدّم' };
+        const title = titles[req.request_type] || escapeHtml(req.request_type);
+        const body = req.request_type === 'edit' ? renderEditTable(req)
+          : req.request_type === 'refund' ? renderPlainRefund(req) : renderRefund(req);
         const by = escapeHtml(req.requested_by_name || req.requested_by);
         const review = req.status !== 'pending' && req.reviewed_by
           ? `<div class="note">${STATUS_LABELS[req.status] || ''} من ${escapeHtml(req.reviewed_by)} في ${escapeHtml(req.reviewed_at)}${req.review_note ? ' — ' + escapeHtml(req.review_note) : ''}</div>`

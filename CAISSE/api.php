@@ -574,6 +574,12 @@ function handleAddRecord($input) {
         throw new Exception('يرجى ذكر سبب الاسترجاع في التفاصيل');
     }
 
+    // A refund takes money out of the cash box: sales staff request it, an admin approves it.
+    if ($isRefund && ($_SESSION['role'] ?? '') !== 'admin') {
+        createRefundRequest($date, $customer, $amount, $source, $service, $details);
+        return;
+    }
+
     // Split-payment tracking data (uses existing project_id column)
     $project_id = null;
     $supplier_name = null;
@@ -1598,6 +1604,20 @@ function handleRequestDepositRefund($input) {
     echo json_encode(['success' => true, 'pending' => true, 'message' => 'تم إرسال طلب الاسترجاع إلى المدير للموافقة']);
 }
 
+function createRefundRequest($date, $customer, $amount, $source, $service, $details) {
+    global $conn;
+    ensureChangeRequestsTable();
+    $amount = round(abs($amount), 2);
+    $payload = json_encode(['date' => $date, 'customer' => $customer, 'source' => $source, 'service' => $service, 'details' => $details], JSON_UNESCAPED_UNICODE);
+    $uid = intval($_SESSION['user_id']);
+    $uname = $_SESSION['username'];
+    $stmt = $conn->prepare("INSERT INTO change_requests (`request_type`, `amount`, `payload`, `requested_by_id`, `requested_by`) VALUES ('refund', ?, ?, ?, ?)");
+    $stmt->bind_param("dsis", $amount, $payload, $uid, $uname);
+    if (!$stmt->execute()) throw new Exception('فشل إرسال طلب الاسترجاع: ' . $stmt->error);
+    $stmt->close();
+    echo json_encode(['success' => true, 'pending' => true, 'message' => 'تم إرسال طلب الاسترجاع إلى المدير. لا يخرج المبلغ من الصندوق إلا بعد موافقته.']);
+}
+
 function insertDepositRefund($balance, $amount, $date, $details, $editor, $editorId, $approver) {
     $details = $details . " | رمز المقدّم: {$balance['code']} | وافق عليه: {$approver}";
     return insertOperationRecord($date, $balance['customer'], -abs($amount), $balance['source'], DEPOSIT_SERVICE, $details, REFUND_STATUS, $editor, $editorId, $balance['code']);
@@ -1722,6 +1742,20 @@ function handleReviewChangeRequest($input) {
             if ($req['request_type'] === 'edit') {
                 applyRecordUpdate($req['operation_id'], $payload);
                 $resultOp = $req['operation_id'];
+            } elseif ($req['request_type'] === 'refund') {
+                $uStmt = $conn->prepare("SELECT username FROM users WHERE id = ?");
+                $uid = intval($req['requested_by_id']);
+                $uStmt->bind_param("i", $uid);
+                $uStmt->execute();
+                $requester = $uStmt->get_result()->fetch_assoc();
+                $uStmt->close();
+                $editor = $requester ? $requester['username'] : $req['requested_by'];
+                $editorId = $requester ? $uid : $_SESSION['user_id'];
+                $details = trim((string)($payload['details'] ?? '')) . " | وافق عليه: {$admin}";
+                $resultOp = insertOperationRecord(
+                    $payload['date'] ?? date('Y-m-d'), (string)($payload['customer'] ?? ''), -abs(floatval($req['amount'])),
+                    (string)($payload['source'] ?? ''), (string)($payload['service'] ?? ''), $details, REFUND_STATUS, $editor, $editorId
+                );
             } elseif ($req['request_type'] === 'deposit_refund') {
                 // Free this request's reservation first, then check the balance it would leave.
                 $upd = $conn->prepare("UPDATE change_requests SET status = 'processing' WHERE id = ?");
