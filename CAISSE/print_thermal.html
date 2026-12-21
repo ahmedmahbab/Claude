@@ -259,6 +259,9 @@
             <div class="bold medium">
                 <span id="amount">0.00</span> د.ج
             </div>
+            <div class="small" id="depositBalanceRow" style="display: none;">
+                رصيد المقدّم المتبقي: <span id="depositBalance" class="bold">-</span> د.ج
+            </div>
         </div>
         
         <div class="line"></div>
@@ -342,6 +345,11 @@
             const amount = parseFloat(data['المبلغ']) || 0;
             // الاسترجاع مخزَّن بالسالب: نعرضه كمبلغ مُسترجَع موجب.
             if (amount < 0) document.getElementById('amountLabel').textContent = 'المبلغ المسترجع';
+            if (data['حالة الدفع'] === 'إيداع مقدم') document.getElementById('amountLabel').textContent = 'مبلغ المقدّم المستلم';
+            if (data['حالة الدفع'] === 'استهلاك مقدم') document.getElementById('amountLabel').textContent = 'المبلغ المستهلك من المقدّم';
+            if (String(data.project_id || '').startsWith('dep_')) {
+                showDepositBalance(data.project_id);
+            }
             document.getElementById('amount').textContent = Math.abs(amount).toFixed(2);
             
             // التفاصيل (إذا وجدت)
@@ -365,6 +373,23 @@
             document.title = `وصل رقم ${data['رقم العملية']} - ${data['إسم الزبون']}`;
         }
         
+        async function showDepositBalance(code) {
+            try {
+                const response = await fetch(apiUrl, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action: 'get_deposit_info', deposit_code: code })
+                });
+                const result = await response.json();
+                if (result.success && result.deposit) {
+                    document.getElementById('depositBalance').textContent = Number(result.deposit.remaining).toFixed(2);
+                    document.getElementById('depositBalanceRow').style.display = 'block';
+                }
+            } catch (e) {
+                console.error('Error loading deposit balance:', e);
+            }
+        }
+
         function getUserInitials(fullName) {
             if (!fullName || fullName.trim() === '') return '-';
             
@@ -390,7 +415,7 @@
                 .replace(/\r?\n/g, ' | ')
                 .split('|')
                 .map(part => part.trim())
-                .filter(part => part && !part.includes('رمز متابعة'))
+                .filter(part => part && !part.includes('رمز متابعة') && !part.includes('وافق عليه'))
                 .join(' | ')
                 .replace(/\s{2,}/g, ' ')
                 .trim();

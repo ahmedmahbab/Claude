@@ -20,6 +20,17 @@ try {
 
 require_once 'db.php';
 
+// Advance deposits (رصيد مقدّم): a customer pays in advance for ads, then consumes it over time.
+define('DEPOSIT_STATUS', 'إيداع مقدم');     // cash in, opens a balance with its own code
+define('CONSUME_STATUS', 'استهلاك مقدم');   // service taken from the balance (not new cash)
+define('REFUND_STATUS', 'استرجاع');          // cash out (stored negative)
+define('DEPOSIT_SERVICE', 'ADS META');
+define('DEPOSIT_CODE_PREFIX', 'dep_');
+
+function validRecordStatuses() {
+    return ['دفع', 'لم يدفع', REFUND_STATUS, DEPOSIT_STATUS, CONSUME_STATUS];
+}
+
 // Set JSON response headers
 header('Content-Type: application/json');
 
@@ -138,6 +149,24 @@ try {
             break;
         case 'search_customer_names':
             handleSearchCustomerNames($input);
+            break;
+        case 'get_deposits':
+            handleGetDeposits($input);
+            break;
+        case 'get_deposit_info':
+            handleGetDepositInfo($input);
+            break;
+        case 'request_deposit_refund':
+            handleRequestDepositRefund($input);
+            break;
+        case 'get_change_requests':
+            handleGetChangeRequests($input);
+            break;
+        case 'review_change_request':
+            handleReviewChangeRequest($input);
+            break;
+        case 'get_pending_requests_count':
+            handleGetPendingRequestsCount();
             break;
         case 'get_prices':
             handleGetPrices();
@@ -522,6 +551,15 @@ function handleAddRecord($input) {
         $date = date('Y-m-d');
     }
 
+    if (!in_array($status, validRecordStatuses(), true)) {
+        throw new Exception('الحالة غير صالحة');
+    }
+
+    if ($status === DEPOSIT_STATUS || $status === CONSUME_STATUS) {
+        handleAddDepositRecord($status, $date, $customer, $amount, $source, $details, $input);
+        return;
+    }
+
     if (empty($customer) || empty($source) || empty($service) || empty($status)) {
         throw new Exception('جميع الحقول مطلوبة');
     }
@@ -618,7 +656,20 @@ function handleAddRecord($input) {
         $amount = -abs($amount);
     }
 
-    // Retry insert to handle concurrent requests safely.
+    $operationId = insertOperationRecord($date, $customer, $amount, $source, $service, $details, $status, $editor, $userId, $project_id, $supplier_name, $supplier_cost);
+    echo json_encode([
+        'success' => true,
+        'message' => 'تم إضافة السجل بنجاح',
+        'operation_id' => $operationId,
+        'project_id' => $project_id,
+        'installment_part' => $installment_part
+    ]);
+}
+
+// Inserts one operation and returns its generated id (retries on a concurrent duplicate id).
+function insertOperationRecord($date, $customer, $amount, $source, $service, $details, $status, $editor, $userId, $project_id = null, $supplier_name = null, $supplier_cost = 0.0) {
+    global $conn;
+    $transactionType = 'بيع';
     $maxAttempts = 5;
     for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
         $operationId = generateOperationId($date, $userId, $editor, $attempt);
@@ -631,15 +682,8 @@ function handleAddRecord($input) {
         $stmt->bind_param("sssdssssssssd", $operationId, $date, $customer, $amount, $source, $service, $details, $status, $transactionType, $editor, $project_id, $supplier_name, $supplier_cost);
 
         if ($stmt->execute()) {
-            echo json_encode([
-                'success' => true,
-                'message' => 'تم إضافة السجل بنجاح',
-                'operation_id' => $operationId,
-                'project_id' => $project_id,
-                'installment_part' => $installment_part
-            ]);
             $stmt->close();
-            return;
+            return $operationId;
         }
 
         $stmtError = $stmt->error;
@@ -648,7 +692,7 @@ function handleAddRecord($input) {
 
         // Duplicate key can happen when two requests submit at the same instant.
         if ($stmtErrno === 1062) {
-            error_log("handleAddRecord duplicate operation id on attempt " . ($attempt + 1) . " for user {$editor}");
+            error_log("insertOperationRecord duplicate operation id on attempt " . ($attempt + 1) . " for user {$editor}");
             continue;
         }
 
@@ -657,6 +701,7 @@ function handleAddRecord($input) {
 
     throw new Exception('تعذر إنشاء رقم عملية فريد. يرجى إعادة المحاولة.');
 }
+
 function handleFilterRecords($input) {
     global $conn;
     requireAuth();
@@ -671,13 +716,16 @@ function handleFilterRecords($input) {
         $types .= "s";
     }
     
-    if (!empty($input['fromDate'])) {
+    // A search by operation id or tracking code must find the record whatever its date.
+    $ignoreDates = !empty($input['id']) || !empty($input['project_id']);
+
+    if (!$ignoreDates && !empty($input['fromDate'])) {
         $conditions[] = "`التاريخ` >= ?";
         $params[] = $input['fromDate'];
         $types .= "s";
     }
     
-    if (!empty($input['toDate'])) {
+    if (!$ignoreDates && !empty($input['toDate'])) {
         $conditions[] = "`التاريخ` <= ?";
         $params[] = $input['toDate'];
         $types .= "s";
@@ -798,40 +846,87 @@ function handleGetInstallmentInfo($input) {
 function handleUpdateRecord($input) {
     global $conn;
     requireAuth();
-    
-    error_log("handleUpdateRecord: Starting function");
-    
-    $id = trim((string)($input['id'] ?? ''));
-    $date = $input['date'] ?? '';
-    $customer = $input['customer'] ?? '';
-    $amount = floatval($input['amount'] ?? 0);
-    $source = $input['source'] ?? '';
-    $service = $input['service'] ?? '';
-    $details = $input['details'] ?? '';
-    $status = $input['status'] ?? '';
-    $transactionType = 'بيع';
-    
-    error_log("handleUpdateRecord: Parsed values - ID: $id, Date: $date, Customer: $customer, Amount: $amount, Source: $source, Service: $service, Status: $status, TransactionType: $transactionType");
 
+    $id = trim((string)($input['id'] ?? ''));
     if ($id === '') {
         throw new Exception('معرف العملية مطلوب');
     }
 
-    if (empty($date)) {
-        $date = date('Y-m-d');
+    // Sales staff cannot change a record directly: their change goes to the admin for approval.
+    if (($_SESSION['role'] ?? '') !== 'admin') {
+        createEditRequest($id, $input);
+        return;
     }
 
-    if (trim($customer) === '' || trim($source) === '' || trim($service) === '' || trim($status) === '') {
+    $conn->begin_transaction();
+    try {
+        applyRecordUpdate($id, $input);
+        $conn->commit();
+    } catch (Exception $e) {
+        $conn->rollback();
+        throw $e;
+    }
+    echo json_encode(['success' => true, 'message' => 'تم تحديث السجل بنجاح']);
+}
+
+function recordUpdateFields($input) {
+    return [
+        'date' => trim((string)($input['date'] ?? '')),
+        'customer' => trim((string)($input['customer'] ?? '')),
+        'amount' => floatval($input['amount'] ?? 0),
+        'source' => trim((string)($input['source'] ?? '')),
+        'service' => trim((string)($input['service'] ?? '')),
+        'details' => trim((string)($input['details'] ?? '')),
+        'status' => trim((string)($input['status'] ?? '')),
+    ];
+}
+
+function fetchOperation($id, $forUpdate = false) {
+    global $conn;
+    $stmt = $conn->prepare("SELECT * FROM operations WHERE `رقم العملية` = ?" . ($forUpdate ? " FOR UPDATE" : ""));
+    $stmt->bind_param("s", $id);
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return $row ?: null;
+}
+
+function isDepositCode($code) {
+    return is_string($code) && strpos($code, DEPOSIT_CODE_PREFIX) === 0;
+}
+
+// Applies an edit to an operation. The caller owns the transaction.
+function applyRecordUpdate($id, $input) {
+    global $conn;
+
+    $existing = fetchOperation($id, true);
+    if (!$existing) {
+        throw new Exception('السجل غير موجود');
+    }
+
+    $f = recordUpdateFields($input);
+    $date = $f['date'] !== '' ? $f['date'] : date('Y-m-d');
+    $customer = $f['customer'];
+    $amount = $f['amount'];
+    $source = $f['source'];
+    $service = $f['service'];
+    $details = $f['details'];
+    $status = $f['status'];
+    $transactionType = 'بيع';
+
+    if ($customer === '' || $source === '' || $service === '' || $status === '') {
         throw new Exception('جميع الحقول مطلوبة');
     }
-
+    if (!in_array($status, validRecordStatuses(), true)) {
+        throw new Exception('الحالة غير صالحة');
+    }
     if ($amount <= 0) {
         throw new Exception('المبلغ غير صحيح');
     }
 
     // الاسترجاع: يُخزَّن بالسالب مع وجوب ذكر السبب في التفاصيل.
-    if ($status === 'استرجاع') {
-        if (trim($details) === '') {
+    if ($status === REFUND_STATUS) {
+        if ($details === '') {
             throw new Exception('يرجى ذكر سبب الاسترجاع في التفاصيل');
         }
         $amount = -abs($amount);
@@ -841,61 +936,60 @@ function handleUpdateRecord($input) {
     if (isset($input['new_total_amount']) && $input['new_total_amount'] > 0) {
         $new_total = floatval($input['new_total_amount']);
         $details = preg_replace('/إجمالي المشروع:\s*\d+(?:\.\d+)?/u', 'إجمالي المشروع: ' . number_format($new_total, 2, '.', ''), $details);
-        error_log("handleUpdateRecord: Updated project total amount to: $new_total");
     }
-    
-    error_log("handleUpdateRecord: Details before update: $details");
-    
-    // Check if database connection is still valid
-    if (!$conn || $conn->connect_error) {
-        error_log("handleUpdateRecord: Database connection error: " . ($conn ? $conn->connect_error : "Connection is null"));
-        throw new Exception('فشل الاتصال بقاعدة البيانات');
-    }
-    
-    error_log("handleUpdateRecord: Preparing SQL statement");
-    $stmt = $conn->prepare("UPDATE operations SET `التاريخ` = ?, `إسم الزبون` = ?, `المبلغ` = ?, `الصندوق` = ?, `الخدمة` = ?, `تفصيل` = ?, `حالة الدفع` = ?, `العملية` = ? WHERE `رقم العملية` = ?");
-    
-    if (!$stmt) {
-        error_log("handleUpdateRecord: Failed to prepare statement: " . $conn->error);
-        throw new Exception('فشل في إعداد الاستعلام: ' . $conn->error);
-    }
-    
-    error_log("handleUpdateRecord: Binding parameters");
-    // Operation ID may be numeric (legacy) or string (new format); always bind as string.
-    $bind_result = $stmt->bind_param("ssdssssss", $date, $customer, $amount, $source, $service, $details, $status, $transactionType, $id);
-    
-    if (!$bind_result) {
-        error_log("handleUpdateRecord: Failed to bind parameters: " . $stmt->error);
-        throw new Exception('فشل في ربط المعاملات: ' . $stmt->error);
-    }
-    
-    error_log("handleUpdateRecord: Executing statement");
-    $execute_result = $stmt->execute();
-    
-    if ($execute_result) {
-        // If no rows were affected, it may mean either "no changes" or "record not found".
-        if ($stmt->affected_rows === 0) {
-            $check = $conn->prepare("SELECT 1 FROM operations WHERE `رقم العملية` = ? LIMIT 1");
-            if ($check) {
-                $check->bind_param("s", $id);
-                $check->execute();
-                $exists = $check->get_result()->num_rows > 0;
-                $check->close();
 
-                if (!$exists) {
-                    throw new Exception('السجل غير موجود');
-                }
+    $code = $existing['project_id'] ?? '';
+    $oldStatus = $existing['حالة الدفع'];
+    $cascadeDeposit = false;
+
+    if (isDepositCode($code)) {
+        if ($status !== $oldStatus) {
+            throw new Exception('لا يمكن تغيير حالة عمليات المقدّم');
+        }
+        $service = DEPOSIT_SERVICE;
+        $balance = getDepositBalance($code, true);
+        if (!$balance) {
+            throw new Exception('حساب المقدّم غير موجود');
+        }
+        $oldAbs = abs(floatval($existing['المبلغ']));
+        $newAbs = abs($amount);
+        $used = $balance['consumed'] + $balance['refunded'] + $balance['pending_refund'];
+
+        if ($oldStatus === DEPOSIT_STATUS) {
+            $newDeposited = $balance['deposited'] - $oldAbs + $newAbs;
+            if ($newDeposited + 0.005 < $used) {
+                throw new Exception('لا يمكن أن يكون مبلغ المقدّم أقل مما استُهلك واسترجع منه (' . number_format($used, 2, '.', '') . ')');
+            }
+            $cascadeDeposit = ($customer !== $existing['إسم الزبون'] || $source !== $existing['الصندوق']);
+        } else {
+            // Consumption and refund always follow the deposit's customer and cash box.
+            $customer = $balance['customer'];
+            $source = $balance['source'];
+            if ($used - $oldAbs + $newAbs > $balance['deposited'] + 0.005) {
+                throw new Exception('المبلغ يتجاوز رصيد المقدّم المتاح (' . number_format($balance['deposited'] - $used + $oldAbs, 2, '.', '') . ')');
             }
         }
+    } elseif ($status === DEPOSIT_STATUS || $status === CONSUME_STATUS) {
+        throw new Exception('لا يمكن تحويل عملية عادية إلى عملية مقدّم. سجّلها كعملية جديدة.');
+    }
 
-        error_log("handleUpdateRecord: Update successful");
-        echo json_encode(['success' => true, 'message' => 'تم تحديث السجل بنجاح']);
-    } else {
-        error_log("handleUpdateRecord: Update failed: " . $stmt->error);
+    $stmt = $conn->prepare("UPDATE operations SET `التاريخ` = ?, `إسم الزبون` = ?, `المبلغ` = ?, `الصندوق` = ?, `الخدمة` = ?, `تفصيل` = ?, `حالة الدفع` = ?, `العملية` = ? WHERE `رقم العملية` = ?");
+    if (!$stmt) {
+        throw new Exception('فشل في إعداد الاستعلام: ' . $conn->error);
+    }
+    // Operation ID may be numeric (legacy) or string (new format); always bind as string.
+    $stmt->bind_param("ssdssssss", $date, $customer, $amount, $source, $service, $details, $status, $transactionType, $id);
+    if (!$stmt->execute()) {
         throw new Exception('فشل تحديث السجل: ' . $stmt->error);
     }
-    
-    error_log("handleUpdateRecord: Function completed");
+    $stmt->close();
+
+    if ($cascadeDeposit) {
+        $stmt = $conn->prepare("UPDATE operations SET `إسم الزبون` = ?, `الصندوق` = ? WHERE `project_id` = ?");
+        $stmt->bind_param("sss", $customer, $source, $code);
+        $stmt->execute();
+        $stmt->close();
+    }
 }
 
 function handleDeleteRecord($input) {
@@ -909,6 +1003,18 @@ function handleDeleteRecord($input) {
         return;
     }
     
+    $existing = fetchOperation($id);
+    if ($existing && $existing['حالة الدفع'] === DEPOSIT_STATUS && isDepositCode($existing['project_id'] ?? '')) {
+        $check = $conn->prepare("SELECT COUNT(*) AS c FROM operations WHERE `project_id` = ? AND `رقم العملية` <> ?");
+        $check->bind_param("ss", $existing['project_id'], $id);
+        $check->execute();
+        $others = intval($check->get_result()->fetch_assoc()['c']);
+        $check->close();
+        if ($others > 0) {
+            throw new Exception('لا يمكن حذف مقدّم عليه عمليات استهلاك أو استرجاع. احذف تلك العمليات أولاً.');
+        }
+    }
+
     $stmt = $conn->prepare("DELETE FROM operations WHERE `رقم العملية` = ?");
     $stmt->bind_param("s", $id);
     
@@ -1250,5 +1356,427 @@ function handleDeletePrice($input) {
     }
 
     echo json_encode(['success' => true, 'message' => 'تم حذف السعر بنجاح']);
+}
+
+// ===================== Advance deposits & change requests =====================
+
+function ensureChangeRequestsTable() {
+    global $conn;
+    static $done = false;
+    if ($done) return;
+    $sql = "CREATE TABLE IF NOT EXISTS `change_requests` (
+        `id` INT NOT NULL AUTO_INCREMENT,
+        `request_type` VARCHAR(30) NOT NULL,
+        `operation_id` VARCHAR(50) DEFAULT NULL,
+        `deposit_code` VARCHAR(255) DEFAULT NULL,
+        `amount` DECIMAL(15,2) DEFAULT NULL,
+        `payload` TEXT DEFAULT NULL,
+        `original` TEXT DEFAULT NULL,
+        `requested_by_id` INT NOT NULL,
+        `requested_by` VARCHAR(50) NOT NULL,
+        `requested_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        `status` VARCHAR(20) NOT NULL DEFAULT 'pending',
+        `reviewed_by` VARCHAR(50) DEFAULT NULL,
+        `reviewed_at` DATETIME DEFAULT NULL,
+        `review_note` TEXT DEFAULT NULL,
+        `result_operation_id` VARCHAR(50) DEFAULT NULL,
+        PRIMARY KEY (`id`),
+        KEY `idx_status` (`status`),
+        KEY `idx_deposit_code` (`deposit_code`),
+        KEY `idx_operation_id` (`operation_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci";
+    if (!$conn->query($sql)) {
+        throw new Exception('تعذر تجهيز جدول الطلبات: ' . $conn->error);
+    }
+    $done = true;
+}
+
+// Balance of one advance deposit. Returns null when the code is not a deposit.
+function getDepositBalance($code, $forUpdate = false) {
+    global $conn;
+    if (!isDepositCode($code)) return null;
+    ensureChangeRequestsTable();
+
+    $stmt = $conn->prepare("SELECT `رقم العملية` AS op_id, `التاريخ` AS date, `إسم الزبون` AS customer, `المبلغ` AS amount, `الصندوق` AS source, `حالة الدفع` AS status FROM operations WHERE `project_id` = ? ORDER BY `التاريخ`, `رقم العملية`" . ($forUpdate ? " FOR UPDATE" : ""));
+    $stmt->bind_param("s", $code);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $deposit = null;
+    $deposited = 0.0; $consumed = 0.0; $refunded = 0.0;
+    foreach ($rows as $r) {
+        $amt = floatval($r['amount']);
+        if ($r['status'] === DEPOSIT_STATUS) {
+            $deposited += $amt;
+            if (!$deposit) $deposit = $r;
+        } elseif ($r['status'] === CONSUME_STATUS) {
+            $consumed += abs($amt);
+        } elseif ($r['status'] === REFUND_STATUS) {
+            $refunded += abs($amt);
+        }
+    }
+    if (!$deposit) return null;
+
+    $stmt = $conn->prepare("SELECT COALESCE(SUM(`amount`), 0) AS s FROM change_requests WHERE `request_type` = 'deposit_refund' AND `deposit_code` = ? AND `status` = 'pending'");
+    $stmt->bind_param("s", $code);
+    $stmt->execute();
+    $pending = floatval($stmt->get_result()->fetch_assoc()['s']);
+    $stmt->close();
+
+    $remaining = $deposited - $consumed - $refunded;
+    return [
+        'code' => $code,
+        'deposit_operation_id' => $deposit['op_id'],
+        'date' => $deposit['date'],
+        'customer' => $deposit['customer'],
+        'source' => $deposit['source'],
+        'deposited' => round($deposited, 2),
+        'consumed' => round($consumed, 2),
+        'refunded' => round($refunded, 2),
+        'pending_refund' => round($pending, 2),
+        'remaining' => round($remaining, 2),
+        'available' => round($remaining - $pending, 2),
+    ];
+}
+
+function handleAddDepositRecord($status, $date, $customer, $amount, $source, $details, $input) {
+    global $conn;
+    $editor = $_SESSION['username'];
+    $userId = $_SESSION['user_id'];
+    if ($date === '') $date = date('Y-m-d');
+    if ($amount <= 0) {
+        throw new Exception('المبلغ غير صحيح');
+    }
+
+    if ($status === DEPOSIT_STATUS) {
+        if ($customer === '' || $source === '') {
+            throw new Exception('اسم الزبون والصندوق مطلوبان');
+        }
+        // Every deposit opens its own balance with a new code.
+        $code = uniqid(DEPOSIT_CODE_PREFIX);
+        $details = $details ? ($details . " | رمز المقدّم: {$code}") : "رمز المقدّم: {$code}";
+        $operationId = insertOperationRecord($date, $customer, $amount, $source, DEPOSIT_SERVICE, $details, DEPOSIT_STATUS, $editor, $userId, $code);
+        echo json_encode([
+            'success' => true,
+            'message' => "تم تسجيل المقدّم. رمز المقدّم: {$code}",
+            'operation_id' => $operationId,
+            'project_id' => $code,
+            'remaining' => round($amount, 2)
+        ]);
+        return;
+    }
+
+    // Consumption from an existing deposit
+    $code = trim((string)($input['deposit_code'] ?? ''));
+    if ($code === '') {
+        throw new Exception('اختر المقدّم الذي سيُخصم منه');
+    }
+    $conn->begin_transaction();
+    try {
+        $balance = getDepositBalance($code, true);
+        if (!$balance) {
+            throw new Exception('رمز المقدّم غير موجود');
+        }
+        if ($amount > $balance['available'] + 0.005) {
+            throw new Exception('المبلغ أكبر من الرصيد المتاح (' . number_format($balance['available'], 2, '.', '') . ' د.ج)');
+        }
+        $details = $details ? ($details . " | رمز المقدّم: {$code}") : "رمز المقدّم: {$code}";
+        $operationId = insertOperationRecord($date, $balance['customer'], $amount, $balance['source'], DEPOSIT_SERVICE, $details, CONSUME_STATUS, $editor, $userId, $code);
+        $conn->commit();
+    } catch (Exception $e) {
+        $conn->rollback();
+        throw $e;
+    }
+    $remaining = round($balance['available'] - $amount, 2);
+    echo json_encode([
+        'success' => true,
+        'message' => 'تم تسجيل الاستهلاك. الرصيد المتبقي: ' . number_format($remaining, 2, '.', '') . ' د.ج',
+        'operation_id' => $operationId,
+        'project_id' => $code,
+        'remaining' => $remaining
+    ]);
+}
+
+function handleGetDepositInfo($input) {
+    requireAuth();
+    $code = trim((string)($input['deposit_code'] ?? ''));
+    $balance = getDepositBalance($code);
+    if (!$balance) {
+        echo json_encode(['success' => false, 'message' => 'رمز المقدّم غير موجود']);
+        return;
+    }
+    echo json_encode(['success' => true, 'deposit' => $balance]);
+}
+
+function handleGetDeposits($input) {
+    global $conn;
+    requireAuth();
+    ensureChangeRequestsTable();
+
+    $onlyOpen = !empty($input['only_open']);
+    $search = trim((string)($input['search'] ?? ''));
+
+    $sql = "SELECT DISTINCT `project_id` FROM operations WHERE `project_id` LIKE 'dep\\_%' AND `حالة الدفع` = ?";
+    $types = "s";
+    $params = [DEPOSIT_STATUS];
+    if ($search !== '') {
+        $sql .= " AND (`إسم الزبون` LIKE ? OR `project_id` LIKE ?)";
+        $types .= "ss";
+        $params[] = '%' . $search . '%';
+        $params[] = '%' . $search . '%';
+    }
+    $stmt = $conn->prepare($sql);
+    $stmt->bind_param($types, ...$params);
+    $stmt->execute();
+    $codes = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'project_id');
+    $stmt->close();
+
+    $deposits = [];
+    foreach ($codes as $code) {
+        $b = getDepositBalance($code);
+        if (!$b) continue;
+        if ($onlyOpen && $b['available'] <= 0.005) continue;
+        $deposits[] = $b;
+    }
+    usort($deposits, function ($a, $b) {
+        return strcmp($b['date'] . $b['code'], $a['date'] . $a['code']);
+    });
+
+    $totals = ['deposited' => 0, 'consumed' => 0, 'refunded' => 0, 'remaining' => 0];
+    foreach ($deposits as $d) {
+        foreach ($totals as $k => $v) $totals[$k] = round($v + $d[$k], 2);
+    }
+    echo json_encode(['success' => true, 'deposits' => $deposits, 'totals' => $totals]);
+}
+
+function handleRequestDepositRefund($input) {
+    global $conn;
+    requireAuth();
+    ensureChangeRequestsTable();
+
+    $code = trim((string)($input['deposit_code'] ?? ''));
+    $amount = round(abs(floatval($input['amount'] ?? 0)), 2);
+    $details = trim((string)($input['details'] ?? ''));
+    $date = trim((string)($input['date'] ?? '')) ?: date('Y-m-d');
+    $isAdmin = ($_SESSION['role'] ?? '') === 'admin';
+
+    if ($code === '') throw new Exception('اختر المقدّم المراد استرجاع باقيه');
+    if ($amount <= 0) throw new Exception('المبلغ غير صحيح');
+    if ($details === '') throw new Exception('يرجى ذكر سبب الاسترجاع في التفاصيل');
+
+    $conn->begin_transaction();
+    try {
+        $balance = getDepositBalance($code, true);
+        if (!$balance) throw new Exception('رمز المقدّم غير موجود');
+        if ($amount > $balance['available'] + 0.005) {
+            throw new Exception('المبلغ أكبر من الرصيد المتاح للاسترجاع (' . number_format($balance['available'], 2, '.', '') . ' د.ج)');
+        }
+
+        if ($isAdmin) {
+            // The admin is the approver, so his refund applies at once.
+            $operationId = insertDepositRefund($balance, $amount, $date, $details, $_SESSION['username'], $_SESSION['user_id'], $_SESSION['username']);
+            $conn->commit();
+            echo json_encode(['success' => true, 'pending' => false, 'operation_id' => $operationId,
+                'message' => 'تم تسجيل الاسترجاع. الرصيد المتبقي: ' . number_format($balance['available'] - $amount, 2, '.', '') . ' د.ج']);
+            return;
+        }
+
+        $payload = json_encode(['date' => $date, 'details' => $details], JSON_UNESCAPED_UNICODE);
+        $original = json_encode($balance, JSON_UNESCAPED_UNICODE);
+        $stmt = $conn->prepare("INSERT INTO change_requests (`request_type`, `deposit_code`, `amount`, `payload`, `original`, `requested_by_id`, `requested_by`) VALUES ('deposit_refund', ?, ?, ?, ?, ?, ?)");
+        $uid = intval($_SESSION['user_id']);
+        $uname = $_SESSION['username'];
+        $stmt->bind_param("sdssis", $code, $amount, $payload, $original, $uid, $uname);
+        if (!$stmt->execute()) throw new Exception('فشل إرسال الطلب: ' . $stmt->error);
+        $stmt->close();
+        $conn->commit();
+    } catch (Exception $e) {
+        $conn->rollback();
+        throw $e;
+    }
+    echo json_encode(['success' => true, 'pending' => true, 'message' => 'تم إرسال طلب الاسترجاع إلى المدير للموافقة']);
+}
+
+function insertDepositRefund($balance, $amount, $date, $details, $editor, $editorId, $approver) {
+    $details = $details . " | رمز المقدّم: {$balance['code']} | وافق عليه: {$approver}";
+    return insertOperationRecord($date, $balance['customer'], -abs($amount), $balance['source'], DEPOSIT_SERVICE, $details, REFUND_STATUS, $editor, $editorId, $balance['code']);
+}
+
+function createEditRequest($id, $input) {
+    global $conn;
+    ensureChangeRequestsTable();
+
+    $existing = fetchOperation($id);
+    if (!$existing) throw new Exception('السجل غير موجود');
+
+    $f = recordUpdateFields($input);
+    if ($f['customer'] === '' || $f['source'] === '' || $f['service'] === '' || $f['status'] === '') {
+        throw new Exception('جميع الحقول مطلوبة');
+    }
+    if ($f['amount'] <= 0) throw new Exception('المبلغ غير صحيح');
+    if (!in_array($f['status'], validRecordStatuses(), true)) throw new Exception('الحالة غير صالحة');
+    if ($f['status'] === REFUND_STATUS && $f['details'] === '') {
+        throw new Exception('يرجى ذكر سبب الاسترجاع في التفاصيل');
+    }
+
+    $stmt = $conn->prepare("SELECT id FROM change_requests WHERE `request_type` = 'edit' AND `operation_id` = ? AND `status` = 'pending' LIMIT 1");
+    $stmt->bind_param("s", $id);
+    $stmt->execute();
+    $hasPending = $stmt->get_result()->num_rows > 0;
+    $stmt->close();
+    if ($hasPending) {
+        throw new Exception('يوجد طلب تعديل قيد المراجعة لهذه العملية. انتظر قرار المدير.');
+    }
+
+    $payload = json_encode($f, JSON_UNESCAPED_UNICODE);
+    $original = json_encode($existing, JSON_UNESCAPED_UNICODE);
+    $code = $existing['project_id'] ?? null;
+    $uid = intval($_SESSION['user_id']);
+    $uname = $_SESSION['username'];
+    $stmt = $conn->prepare("INSERT INTO change_requests (`request_type`, `operation_id`, `deposit_code`, `payload`, `original`, `requested_by_id`, `requested_by`) VALUES ('edit', ?, ?, ?, ?, ?, ?)");
+    $stmt->bind_param("ssssis", $id, $code, $payload, $original, $uid, $uname);
+    if (!$stmt->execute()) throw new Exception('فشل إرسال طلب التعديل: ' . $stmt->error);
+    $stmt->close();
+
+    echo json_encode(['success' => true, 'pending' => true, 'message' => 'تم إرسال طلب التعديل إلى المدير. سيُطبَّق بعد موافقته.']);
+}
+
+function handleGetChangeRequests($input) {
+    global $conn;
+    requireAuth();
+    ensureChangeRequestsTable();
+
+    $isAdmin = ($_SESSION['role'] ?? '') === 'admin';
+    $status = trim((string)($input['status'] ?? 'pending'));
+
+    $sql = "SELECT cr.*, u.full_name AS requested_by_name FROM change_requests cr LEFT JOIN users u ON u.id = cr.requested_by_id";
+    $conditions = [];
+    $types = "";
+    $params = [];
+    if (in_array($status, ['pending', 'approved', 'rejected'], true)) {
+        $conditions[] = "cr.status = ?";
+        $types .= "s";
+        $params[] = $status;
+    }
+    if (!$isAdmin) {
+        $conditions[] = "cr.requested_by_id = ?";
+        $types .= "i";
+        $params[] = intval($_SESSION['user_id']);
+    }
+    if ($conditions) $sql .= " WHERE " . implode(" AND ", $conditions);
+    $sql .= " ORDER BY (cr.status = 'pending') DESC, cr.requested_at DESC, cr.id DESC LIMIT 300";
+
+    $stmt = $conn->prepare($sql);
+    if ($params) $stmt->bind_param($types, ...$params);
+    $stmt->execute();
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    foreach ($rows as &$r) {
+        $r['id'] = intval($r['id']);
+        $r['amount'] = $r['amount'] !== null ? floatval($r['amount']) : null;
+        $r['payload'] = json_decode($r['payload'] ?? 'null', true);
+        $r['original'] = json_decode($r['original'] ?? 'null', true);
+        $r['current'] = null;
+        $r['balance'] = null;
+        if ($r['status'] === 'pending') {
+            if ($r['request_type'] === 'edit' && $r['operation_id'] !== null) {
+                $r['current'] = fetchOperation($r['operation_id']);
+            }
+            if ($r['request_type'] === 'deposit_refund') {
+                $r['balance'] = getDepositBalance($r['deposit_code']);
+            }
+        }
+    }
+    unset($r);
+    echo json_encode(['success' => true, 'requests' => $rows, 'is_admin' => $isAdmin]);
+}
+
+function handleReviewChangeRequest($input) {
+    global $conn;
+    requireAdmin();
+    ensureChangeRequestsTable();
+
+    $id = intval($input['id'] ?? 0);
+    $decision = trim((string)($input['decision'] ?? ''));
+    $note = trim((string)($input['note'] ?? ''));
+    if ($id <= 0) throw new Exception('معرف الطلب مطلوب');
+    if (!in_array($decision, ['approve', 'reject'], true)) throw new Exception('القرار غير صالح');
+    if ($decision === 'reject' && $note === '') throw new Exception('اكتب سبب الرفض ليعرفه صاحب الطلب');
+
+    $admin = $_SESSION['username'];
+    $conn->begin_transaction();
+    try {
+        $stmt = $conn->prepare("SELECT * FROM change_requests WHERE id = ? FOR UPDATE");
+        $stmt->bind_param("i", $id);
+        $stmt->execute();
+        $req = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!$req) throw new Exception('الطلب غير موجود');
+        if ($req['status'] !== 'pending') throw new Exception('تمت مراجعة هذا الطلب مسبقاً');
+
+        $resultOp = null;
+        if ($decision === 'approve') {
+            $payload = json_decode($req['payload'] ?? '{}', true) ?: [];
+            if ($req['request_type'] === 'edit') {
+                applyRecordUpdate($req['operation_id'], $payload);
+                $resultOp = $req['operation_id'];
+            } elseif ($req['request_type'] === 'deposit_refund') {
+                // Free this request's reservation first, then check the balance it would leave.
+                $upd = $conn->prepare("UPDATE change_requests SET status = 'processing' WHERE id = ?");
+                $upd->bind_param("i", $id);
+                $upd->execute();
+                $upd->close();
+                $balance = getDepositBalance($req['deposit_code'], true);
+                if (!$balance) throw new Exception('رمز المقدّم غير موجود');
+                $amount = floatval($req['amount']);
+                if ($amount > $balance['available'] + 0.005) {
+                    throw new Exception('الرصيد المتاح الآن (' . number_format($balance['available'], 2, '.', '') . ' د.ج) أقل من مبلغ الاسترجاع المطلوب');
+                }
+                $uStmt = $conn->prepare("SELECT username FROM users WHERE id = ?");
+                $uid = intval($req['requested_by_id']);
+                $uStmt->bind_param("i", $uid);
+                $uStmt->execute();
+                $requester = $uStmt->get_result()->fetch_assoc();
+                $uStmt->close();
+                $editor = $requester ? $requester['username'] : $req['requested_by'];
+                $editorId = $requester ? $uid : $_SESSION['user_id'];
+                $resultOp = insertDepositRefund($balance, $amount, $payload['date'] ?? date('Y-m-d'), (string)($payload['details'] ?? ''), $editor, $editorId, $admin);
+            } else {
+                throw new Exception('نوع الطلب غير معروف');
+            }
+        }
+
+        $newStatus = $decision === 'approve' ? 'approved' : 'rejected';
+        $stmt = $conn->prepare("UPDATE change_requests SET status = ?, reviewed_by = ?, reviewed_at = NOW(), review_note = ?, result_operation_id = ? WHERE id = ?");
+        $stmt->bind_param("ssssi", $newStatus, $admin, $note, $resultOp, $id);
+        $stmt->execute();
+        $stmt->close();
+        $conn->commit();
+    } catch (Exception $e) {
+        $conn->rollback();
+        throw $e;
+    }
+
+    echo json_encode(['success' => true, 'message' => $decision === 'approve' ? 'تمت الموافقة وتطبيق الطلب' : 'تم رفض الطلب']);
+}
+
+function handleGetPendingRequestsCount() {
+    global $conn;
+    requireAuth();
+    ensureChangeRequestsTable();
+    if (($_SESSION['role'] ?? '') === 'admin') {
+        $result = $conn->query("SELECT COUNT(*) AS c FROM change_requests WHERE status = 'pending'");
+        $count = intval($result->fetch_assoc()['c']);
+    } else {
+        $stmt = $conn->prepare("SELECT COUNT(*) AS c FROM change_requests WHERE status = 'pending' AND requested_by_id = ?");
+        $uid = intval($_SESSION['user_id']);
+        $stmt->bind_param("i", $uid);
+        $stmt->execute();
+        $count = intval($stmt->get_result()->fetch_assoc()['c']);
+        $stmt->close();
+    }
+    echo json_encode(['success' => true, 'count' => $count]);
 }
 ?>

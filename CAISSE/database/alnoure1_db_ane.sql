@@ -55,6 +55,29 @@ CREATE TABLE IF NOT EXISTS `prices` (
   KEY `idx_service` (`service`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+-- Edit requests from sales staff and advance-deposit refund requests, both approved by an admin
+CREATE TABLE IF NOT EXISTS `change_requests` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `request_type` VARCHAR(30) NOT NULL,
+  `operation_id` VARCHAR(50) DEFAULT NULL,
+  `deposit_code` VARCHAR(255) DEFAULT NULL,
+  `amount` DECIMAL(15,2) DEFAULT NULL,
+  `payload` TEXT DEFAULT NULL,
+  `original` TEXT DEFAULT NULL,
+  `requested_by_id` INT NOT NULL,
+  `requested_by` VARCHAR(50) NOT NULL,
+  `requested_at` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `status` VARCHAR(20) NOT NULL DEFAULT 'pending',
+  `reviewed_by` VARCHAR(50) DEFAULT NULL,
+  `reviewed_at` DATETIME DEFAULT NULL,
+  `review_note` TEXT DEFAULT NULL,
+  `result_operation_id` VARCHAR(50) DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_status` (`status`),
+  KEY `idx_deposit_code` (`deposit_code`),
+  KEY `idx_operation_id` (`operation_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 -- Seed admin account (password will be auto-hashed on first successful login by api.php)
 INSERT INTO `users` (`username`, `password`, `full_name`, `role`, `is_active`)
 VALUES ('admin', 'admin123', 'Administrator', 'admin', 1)

@@ -278,7 +278,17 @@
           <div><span id="refundCount">0</span> عملية</div>
         </div>
         <div class="summary-item">
-          <h3>الصافي</h3>
+          <h3>المقدّمات المستلمة</h3>
+          <div class="amount" id="depositAmount">0.00</div>
+          <div><span id="depositCount">0</span> مقدّم (نقد داخل)</div>
+        </div>
+        <div class="summary-item">
+          <h3>الاستهلاك من المقدّم</h3>
+          <div class="amount" id="consumeAmount">0.00</div>
+          <div>إيراد إعلانات، ليس نقداً جديداً</div>
+        </div>
+        <div class="summary-item">
+          <h3>صافي الصندوق</h3>
           <div class="amount" id="netAmount">0.00</div>
           <div>دينار جزائري</div>
         </div>
@@ -291,6 +301,7 @@
     
     <div class="card">
       <h2>تقرير الخدمات بالتفصيل</h2>
+      <p style="color:#6c757d; margin-top:0;">النقد الداخل لكل خدمة حسب الصندوق: الدفعات والمقدّمات المستلمة.</p>
       <div id="detailedServiceReport">
         <!-- التقرير المفصل للخدمات سيظهر هنا -->
       </div>
@@ -406,12 +417,15 @@
           const unpaidRecords = records.filter(record => record['حالة الدفع'] === 'لم يدفع');
           // الاسترجاع مخزَّن بالسالب؛ نعرضه منفصلاً ونخصمه من الصافي.
           const refundRecords = records.filter(record => record['حالة الدفع'] === 'استرجاع');
+          // المقدّم نقد داخل؛ الاستهلاك منه إيراد لا يُضاف للصندوق مرة ثانية.
+          const depositRecords = records.filter(record => record['حالة الدفع'] === 'إيداع مقدم');
+          const consumeRecords = records.filter(record => record['حالة الدفع'] === 'استهلاك مقدم');
 
           paidRecordsState = paidRecords.slice();
           renderReport();
           renderUnpaidReport(unpaidRecords);
-          renderDetailedServiceReport(paidRecords);
-          updateSummary(paidRecords, refundRecords);
+          renderDetailedServiceReport(paidRecords.concat(depositRecords));
+          updateSummary(paidRecords, refundRecords, depositRecords, consumeRecords);
         } else {
           document.body.innerHTML = '<div class="container"><div class="card"><h2>خطأ</h2><p>فشل في تحميل بيانات التقرير.</p></div></div>';
         }
@@ -650,7 +664,7 @@
       container.innerHTML = html;
     }
     
-    function updateSummary(records, refundRecords = []) {
+    function updateSummary(records, refundRecords = [], depositRecords = [], consumeRecords = []) {
       // تحديث ملخص التقرير
       document.getElementById('totalRecords').textContent = records.length;
 
@@ -665,7 +679,12 @@
       document.getElementById('totalAmount').textContent = totalAmount.toFixed(2);
       document.getElementById('refundAmount').textContent = refundTotal.toFixed(2);
       document.getElementById('refundCount').textContent = refundRecords.length;
-      document.getElementById('netAmount').textContent = (totalAmount - refundTotal).toFixed(2);
+      const sumOf = list => list.reduce((sum, record) => sum + Math.abs(parseFloat(record['المبلغ']) || 0), 0);
+      const depositTotal = sumOf(depositRecords);
+      document.getElementById('depositAmount').textContent = depositTotal.toFixed(2);
+      document.getElementById('depositCount').textContent = depositRecords.length;
+      document.getElementById('consumeAmount').textContent = sumOf(consumeRecords).toFixed(2);
+      document.getElementById('netAmount').textContent = (totalAmount + depositTotal - refundTotal).toFixed(2);
     }
     
     function updatePrintButtonVisibility() {
